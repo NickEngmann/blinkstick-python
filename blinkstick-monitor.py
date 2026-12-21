@@ -519,9 +519,9 @@ def cmd_status(config):
             print(f'  [{tag}] {msg}')
 
     if is_quiet_hours(config):
-        start = config.get('quiet_hours_start', '23:00')
+        start = config.get('quiet_hours_start', '22:00')
         end = config.get('quiet_hours_end', '07:00')
-        print(f'  [QUIET] LEDs off ({start} – {end})')
+        print(f'  [QUIET] LEDs off ({start} - {end})')
 
     if not issues:
         return 0
@@ -664,7 +664,7 @@ def cmd_history(hours):
     issue_events = [(ts, et, msg) for ts, et, msg in events
                     if et in ('WARNING', 'CRITICAL', 'QUIET')]
 
-    # Group issues into spans — merge if same issue recurs within 10 minutes
+    # Group issues into spans -- merge if same issue recurs within 10 minutes
     spans = []  # (first_ts, last_ts, type, message, count)
 
     def parse_ts(ts_str):
@@ -691,7 +691,7 @@ def cmd_history(hours):
         else:
             spans.append((ts_str, ts_str, etype, group_key, 1))
 
-    # Print compact output — skip GREEN/COLOR transitions, focus on issues
+    # Print compact output -- skip GREEN/COLOR transitions, focus on issues
     def fmt_ts(ts_str):
         """Format ISO timestamp to readable short form."""
         try:
@@ -715,7 +715,7 @@ def cmd_history(hours):
         if first_ts == last_ts:
             duration = ''
         else:
-            duration = f' → {fmt_ts(last_ts)}'
+            duration = f' -> {fmt_ts(last_ts)}'
             if count > 1:
                 duration += f' ({count}x)'
 
@@ -790,14 +790,19 @@ def cmd_monitor(config):
         # when the stick accepts the change, so a failed write (stick missing
         # or glitching at 22:00) is retried every cycle instead of being lost.
         # Leaving quiet hours, OFF != status colour, so the LEDs come back on.
-        if is_quiet_hours(config):
-            color, label = COLOR_OFF, 'OFF (quiet hours)'
+        quiet = is_quiet_hours(config)
+        if quiet:
+            color, label = COLOR_OFF, 'OFF'
         else:
             color, label = determine_color(issues)
 
         if color != last_color:
             r, g, b = color
-            log.info(f'Setting BlinkStick to {label}')
+            # --history matches the literal 'Quiet hours' to mark LEDs-off events
+            if quiet:
+                log.info('Quiet hours -- turning LEDs off')
+            else:
+                log.info(f'Setting BlinkStick to {label}')
             if set_blinkstick_color(r, g, b, led_count):
                 last_color = color
                 consecutive_stick_failures = 0
