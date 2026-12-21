@@ -163,8 +163,12 @@ Type=simple
 ExecStart=${PYTHON} ${MONITOR_DST}
 ExecReload=/bin/kill -HUP \$MAINPID
 Restart=always
-RestartSec=5
+# 60s, not 5s: a crash loop at 5s racked up 36k+ restarts flooding a journal that lives in
+# volatile /run/log/journal. Restart=always still recovers on its own.
+RestartSec=60
+# The monitor sends WATCHDOG=1 every check cycle (sd_notify); a hung loop is killed after 120s.
 WatchdogSec=120
+NotifyAccess=main
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=blinkstick-monitor

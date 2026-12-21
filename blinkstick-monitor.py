@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BlinkStick Health Monitor — Homelab Edition
+BlinkStick Health Monitor -- Homelab Edition
 
 Monitors system health and reflects status on a BlinkStick USB LED.
 
@@ -37,6 +37,7 @@ import fnmatch
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -51,7 +52,7 @@ log = logging.getLogger('blinkstick-monitor')
 
 CONFIG_PATH = '/etc/blinkstick-monitor.conf'
 
-# --- Color definitions (R, G, B) — intentionally dim to not blind you ---
+# --- Color definitions (R, G, B) -- intentionally dim to not blind you ---
 COLOR_GREEN  = (0, 64, 0)
 COLOR_RED    = (64, 0, 0)
 COLOR_YELLOW = (64, 40, 0)
@@ -72,7 +73,7 @@ DEFAULT_CONFIG = {
     'container_blacklist_patterns': [],
     'mount_blacklist_patterns': [],
     'quiet_hours_enabled': True,
-    'quiet_hours_start': '23:00',
+    'quiet_hours_start': '22:00',
     'quiet_hours_end': '07:00',
     'led_count': 2,
 }
@@ -84,7 +85,26 @@ _reload_requested = False
 def request_reload(signum, frame):
     global _reload_requested
     _reload_requested = True
-    log.info('SIGHUP received — will reload config on next cycle')
+    log.info('SIGHUP received -- will reload config on next cycle')
+
+
+def sd_notify(state):
+    """Send a message to systemd's notify socket (no python3-systemd dependency).
+
+    The unit sets WatchdogSec=, so systemd kills the service unless we send
+    WATCHDOG=1 at least that often. No-op when not run under systemd.
+    """
+    addr = os.environ.get('NOTIFY_SOCKET')
+    if not addr:
+        return
+    if addr.startswith('@'):
+        addr = '\0' + addr[1:]
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.connect(addr)
+            sock.sendall(state.encode())
+    except OSError as e:
+        log.debug(f'sd_notify failed: {e}')
 
 
 def run(cmd, timeout=10):
@@ -113,7 +133,7 @@ def is_quiet_hours(config):
         return False
     try:
         now = datetime.now().strftime('%H:%M')
-        start = config.get('quiet_hours_start', '23:00')
+        start = config.get('quiet_hours_start', '22:00')
         end = config.get('quiet_hours_end', '07:00')
         # Handle overnight spans (e.g. 23:00 -> 07:00)
         if start <= end:
@@ -166,7 +186,7 @@ def detect_config(blacklist=None, mount_blacklist=None, preserve_config=None):
     Args:
         blacklist: list of glob patterns for container names to exclude.
         mount_blacklist: list of glob patterns for mount points to exclude.
-        preserve_config: existing config dict — quiet hours and blacklist
+        preserve_config: existing config dict -- quiet hours and blacklist
                          settings are carried forward from here.
     """
     config = dict(DEFAULT_CONFIG)
@@ -192,7 +212,7 @@ def detect_config(blacklist=None, mount_blacklist=None, preserve_config=None):
                 log.info(f'Blacklist filtered out: {", ".join(skipped)}')
         config['expected_containers'] = containers
     elif rc == 127:
-        log.info('Docker not installed — skipping container monitoring')
+        log.info('Docker not installed -- skipping container monitoring')
 
     # Systemd services: user-created .service units in /etc/systemd/system/
     # Excludes timers, cron-like units, and the blinkstick monitor itself
@@ -282,7 +302,7 @@ def load_or_create_config():
         log.info(f'Loaded config from {CONFIG_PATH}')
         return config
 
-    log.info('No config found — auto-detecting current state as baseline')
+    log.info('No config found -- auto-detecting current state as baseline')
     config = detect_config()
     save_config(config)
     print_config(config)
@@ -551,19 +571,19 @@ def cmd_quiet_hours(arg):
 
     if arg == 'status':
         enabled = config.get('quiet_hours_enabled', False)
-        start = config.get('quiet_hours_start', '23:00')
+        start = config.get('quiet_hours_start', '22:00')
         end = config.get('quiet_hours_end', '07:00')
         state = 'ON' if enabled else 'OFF'
         active = ' (currently in quiet hours)' if enabled and is_quiet_hours(config) else ''
-        print(f'Quiet hours: {state}  ({start} – {end}){active}')
+        print(f'Quiet hours: {state}  ({start} - {end}){active}')
         return 0
 
     if arg == 'on':
         config['quiet_hours_enabled'] = True
         save_config(config)
-        start = config.get('quiet_hours_start', '23:00')
+        start = config.get('quiet_hours_start', '22:00')
         end = config.get('quiet_hours_end', '07:00')
-        print(f'Quiet hours enabled: {start} – {end}')
+        print(f'Quiet hours enabled: {start} - {end}')
         print(reload_hint)
         return 0
 
@@ -587,7 +607,7 @@ def cmd_quiet_hours(arg):
             config['quiet_hours_start'] = parts[0]
             config['quiet_hours_end'] = parts[1]
             save_config(config)
-            print(f'Quiet hours set: {parts[0]} – {parts[1]}')
+            print(f'Quiet hours set: {parts[0]} - {parts[1]}')
             print(reload_hint)
             return 0
         except (ValueError, IndexError):
@@ -721,14 +741,16 @@ def cmd_monitor(config):
     last_color = None
     consecutive_stick_failures = 0
 
-    # On startup, show blue briefly — unless we're in quiet hours
+    # On startup, show blue briefly -- unless we're in quiet hours
     log.info('BlinkStick monitor starting')
     print_config(config)
     if is_quiet_hours(config):
-        log.info('Starting in quiet hours — LEDs off')
-        set_blinkstick_color(*COLOR_OFF, led_count)
+        log.info('Starting in quiet hours -- LEDs off')
+        if set_blinkstick_color(*COLOR_OFF, led_count):
+            last_color = COLOR_OFF
     else:
         set_blinkstick_color(*COLOR_BLUE, led_count)
+    sd_notify('READY=1')
 
     # Wait for system services to come up after boot
     uptime = 0
@@ -740,10 +762,13 @@ def cmd_monitor(config):
 
     if uptime < boot_delay:
         wait = int(boot_delay - uptime)
-        log.info(f'System just booted ({uptime:.0f}s ago) — waiting {wait}s for services')
+        log.info(f'System just booted ({uptime:.0f}s ago) -- waiting {wait}s for services')
+        sd_notify('WATCHDOG=1')
         time.sleep(wait)
 
     while True:
+        sd_notify('WATCHDOG=1')
+
         # Reload config on SIGHUP
         if _reload_requested:
             _reload_requested = False
@@ -756,21 +781,19 @@ def cmd_monitor(config):
                 log.info('Config reloaded')
                 print_config(config)
             else:
-                log.error('Failed to reload config — keeping current')
+                log.error('Failed to reload config -- keeping current')
 
-        # Quiet hours: turn LEDs off, still run checks (logged)
-        if is_quiet_hours(config):
-            if last_color is not None:
-                log.info('Quiet hours — turning LEDs off')
-                set_blinkstick_color(*COLOR_OFF, led_count)
-                last_color = None
-            # Still run checks so issues are logged
-            run_all_checks(config)
-            time.sleep(interval)
-            continue
-
+        # Checks always run so issues are logged, even in quiet hours.
         issues = run_all_checks(config)
-        color, label = determine_color(issues)
+
+        # Quiet hours: the desired colour is OFF. last_color is only updated
+        # when the stick accepts the change, so a failed write (stick missing
+        # or glitching at 22:00) is retried every cycle instead of being lost.
+        # Leaving quiet hours, OFF != status colour, so the LEDs come back on.
+        if is_quiet_hours(config):
+            color, label = COLOR_OFF, 'OFF (quiet hours)'
+        else:
+            color, label = determine_color(issues)
 
         if color != last_color:
             r, g, b = color
@@ -781,7 +804,7 @@ def cmd_monitor(config):
             else:
                 consecutive_stick_failures += 1
                 if consecutive_stick_failures >= 6:
-                    log.error('BlinkStick unreachable for 60s+ — will keep retrying')
+                    log.error('BlinkStick unreachable for 60s+ -- will keep retrying')
                     consecutive_stick_failures = 0
 
         time.sleep(interval)
